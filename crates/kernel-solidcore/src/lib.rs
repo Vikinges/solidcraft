@@ -620,6 +620,10 @@ pub use solidcore_ops::measure::cone_radius;
 pub use solidcore_ops::measure::distance_to_line;
 pub use solidcore_ops::measure::frame_z_deviation;
 pub use solidcore_ops::measure::rigid_pose_delta;
+/// While held, this thread's blends are asked at a size their caller fits itself (a fillet's
+/// reduce or taper fit): one too large is refused naming the size that fits, as the executives
+/// refuse it, never built consuming a face it is wider than.
+pub use solidcore_ops::{SizesFittedScope, sizes_fitted_scope as blend_sizes_fitted_scope};
 pub use solidcore_tess::DisplayGuide;
 pub use solidcore_tess::DisplayGuidePoint;
 pub use solidcore_tess::GuidedMesh;

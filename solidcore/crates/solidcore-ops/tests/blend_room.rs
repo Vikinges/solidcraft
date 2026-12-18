@@ -1741,3 +1741,34 @@ fn a_swallowed_chain_asked_with_swept_turns_is_not_built_as_the_mitre() {
         );
     }
 }
+
+/// The swallowed chain of [`a_short_edge_between_two_mitred_blends_is_swallowed_by_their_bands`]
+/// asked at a size its caller fits itself ([`sizes_fitted_scope`], a Fillet's reduce fit) is
+/// refused as on main, naming a size, so the caller's fit runs; dropped, the scope gives the
+/// mitre back.
+#[test]
+fn a_swallowed_chain_asked_at_a_size_fitted_by_its_caller_is_refused_as_before() {
+    all_fixes();
+    let l = 20.0;
+    let (c, r) = (0.2, 1.0);
+    let part = || prism(&[(0.0, 0.0), (l - c, 0.0), (l, c), (l, l), (0.0, l)], l);
+    let picks = |b: &Body| {
+        [
+            edge_at(b, [0.5 * l, 0.0, l]),
+            edge_at(b, [l - 0.5 * c, 0.5 * c, l]),
+            edge_at(b, [l, 0.5 * l, l]),
+        ]
+    };
+    {
+        let _fitted = sizes_fitted_scope();
+        let b = part();
+        let refused = blend(&b, Blend::Round, &picks(&b), &[r; 3], &[], Corners::Filled);
+        assert!(
+            matches!(refused, Err(Error::TooLarge { .. })),
+            "{refused:?}"
+        );
+    }
+    let b = part();
+    blend(&b, Blend::Round, &picks(&b), &[r; 3], &[], Corners::Filled).unwrap();
+    assert!(b.check(CheckLevel::All).unwrap().is_valid());
+}

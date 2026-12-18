@@ -3331,6 +3331,41 @@ pub fn edges_kept() -> u64 {
     EDGES_KEPT.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    /// Whether this thread's blends are asked at a size their caller fits itself
+    /// ([`sizes_fitted_scope`]).
+    static SIZES_FITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While held, this thread's blends are asked at a size their caller fits itself (a Fillet whose
+/// fit is to reduce or taper a size too large): a blend too large is refused, naming the size
+/// that fits, as the executives refuse it, so the caller's fit runs. The blends wider than a
+/// face that consume it (a swallowed edge or strip, a low step, a face taken out) are built only
+/// at the size asked exactly ([`blend_impl_in`]). Dropped, the thread's setting is put back.
+#[derive(Debug)]
+pub struct SizesFittedScope {
+    before: bool,
+}
+
+impl Drop for SizesFittedScope {
+    fn drop(&mut self) {
+        SIZES_FITTED.with(|f| f.set(self.before));
+    }
+}
+
+/// [`SizesFittedScope`], held from now on this thread.
+#[must_use = "the setting holds only while the scope is kept"]
+pub fn sizes_fitted_scope() -> SizesFittedScope {
+    SizesFittedScope {
+        before: SIZES_FITTED.with(|f| f.replace(true)),
+    }
+}
+
+/// Whether a [`SizesFittedScope`] is held on this thread.
+fn sizes_fitted() -> bool {
+    SIZES_FITTED.with(std::cell::Cell::get)
+}
+
 /// Whether [`blend_impl_in`] builds one turn of [`crossing_in_turns`] or
 /// [`turned_over_in_turns`] (or [`chamfer_sides_impl`] one of [`sides_turned_over_in_turns`]),
 /// which is never itself built in turns.
@@ -3487,6 +3522,7 @@ fn blend_impl_in(
         && setbacks.is_empty()
         && corners == Corners::Filled
         && !any_swept(turn, edge_turns)
+        && !sizes_fitted()
     {
         match crate::attempts::run_opt("ops.blend.running_out_swallowed", || {
             blend_running_out(

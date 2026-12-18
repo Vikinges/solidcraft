@@ -317,6 +317,30 @@ pub fn fillet_overflow_scope(overflow: FilletOverflow) -> FilletOverflowScope {
         FilletOverflowScope
     }
 }
+/// What [`blend_sizes_fitted_scope`] holds.
+#[cfg(feature = "solidcore")]
+pub type BlendSizesFittedScope = solidcraft_kernel_solidcore::SizesFittedScope;
+/// What [`blend_sizes_fitted_scope`] holds (the stub build makes no blend).
+#[cfg(not(feature = "solidcore"))]
+#[derive(Debug)]
+pub struct BlendSizesFittedScope;
+
+/// While the returned scope is held, this thread's fillets and chamfers are asked at a size the
+/// caller fits itself (a Fillet's reduce or taper fit): one too large is refused naming the size
+/// that fits, so the fit runs, and is never built at that size by consuming a face it is wider
+/// than, which only a size asked exactly does.
+#[must_use = "the setting holds only while the scope is kept"]
+pub fn blend_sizes_fitted_scope() -> BlendSizesFittedScope {
+    #[cfg(feature = "solidcore")]
+    {
+        solidcraft_kernel_solidcore::blend_sizes_fitted_scope()
+    }
+    #[cfg(not(feature = "solidcore"))]
+    {
+        BlendSizesFittedScope
+    }
+}
+
 pub use solidcraft_kernel_api::{EdgeExact, FaceExact};
 /// What splits faces or bodies (a plane, a face, a body, curves swept), over this build's body.
 pub type SplitTool<'a> = solidcraft_kernel_api::SplitTool<'a, Body>;

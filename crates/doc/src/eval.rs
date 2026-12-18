@@ -33375,6 +33375,12 @@ fn eval_feature(
         })),
         _ => None,
     };
+    // A Fillet whose size is reduced or tapered to fit is refused where too large, so the fit
+    // runs: never built at the size asked by consuming a face it is wider than
+    let _fitted = match &f.kind {
+        FeatureKind::Fillet { fit, .. } if !fit.is_exact() => Some(kernel::blend_sizes_fitted_scope()),
+        _ => None,
+    };
     // A fillet keeping the edges past its faces that fails where rolling past them builds rolls
     // past, saying so: keeping the edge never refuses a fillet that built before (#30466).
     let keeping_edges = matches!(&f.kind, FeatureKind::Fillet { overflow: crate::FilletOverflow::KeepEdges, fit, style, .. } if fit.is_exact() && style.is_constant());
