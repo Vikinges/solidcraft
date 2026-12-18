@@ -1,0 +1,1 @@
+﻿{"autodeskProduct":"Fusion360","type":"script","author":"LinArt","description":{"":"Dump the timeline of designs listed in dump_ids.txt to JSON (read-only)"},"supportedOS":"windows|mac","editEnabled":true}

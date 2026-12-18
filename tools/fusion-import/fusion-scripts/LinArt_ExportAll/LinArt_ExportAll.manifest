@@ -1,0 +1,1 @@
+﻿{"autodeskProduct":"Fusion360","type":"script","author":"LinArt","description":{"":"Export every Fusion design in every project to STEP and F3D (read-only, saves nothing)"},"supportedOS":"windows|mac","editEnabled":true}
