@@ -22,6 +22,10 @@ from linart_cad import SYSTEM_PROMPT, Cad, openai_tools  # noqa: E402
 from linart_cad.mcp_server import _text  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
+try:  # models answer with any Unicode; a redirected Windows console would choke on it
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
 
 
 def chat(url, model, messages, tools, temperature=0.2, timeout=600):

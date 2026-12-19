@@ -1303,5 +1303,10 @@ Rules: units are millimetres, angles degrees, Z is up and z = 0 is the floor. A 
 front-left corner unless centered=true. Faces are named top, bottom, front (-Y), back (+Y), left (-X), right (+X).
 Name every body you create and use exactly those names later. After each call read the result: it lists every
 body with its size and its min and max corners; use those numbers to place the next feature. If a call fails,
-read the error, fix the arguments and call again. For a case or box for electronics use the enclosure tool.
-When the part is finished, save it with save."""
+read the error, fix the arguments and call again. Do not repeat a call that already succeeded.
+Recipes:
+- Case for electronics: enclosure (inside sizes = board + clearance) -> board_mount -> port for each connector
+  (v = board_top_z from board_mount + half the connector height) -> vents -> text -> save -> export bambu.
+- Plate or bracket: box or extrude_shape -> combine pieces (result_name to name the result) -> hole -> fillet.
+- Openings in walls: cutout or port with u, v on that face; never compute sketch planes yourself.
+To rename a body use rename. When the part is finished, save it with save."""
