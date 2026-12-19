@@ -32,13 +32,48 @@ def chat(url, model, messages, tools, temperature=0.2, timeout=600):
     return r.json()["choices"][0]["message"]
 
 
-def run(task: str, model: str, url: str, cad: Cad, max_steps: int = 40, verbose: bool = True) -> dict:
-    tools = openai_tools()
+TOOLSETS = [("full", False), ("full", True), ("core", True)]  # tried in order until the model's context fits
+
+
+def _too_long(e: Exception) -> bool:
+    body = getattr(getattr(e, "response", None), "text", "") or str(e)
+    return "context" in body and ("exceed" in body or "too long" in body or "n_ctx" in body)
+
+
+def run(task: str, model: str, url: str, cad: Cad, max_steps: int = 40, verbose: bool = True,
+        toolset: str = "auto") -> dict:
+    levels = TOOLSETS if toolset == "auto" else [(toolset, toolset != "full")]
+    level = 0
+    tools = openai_tools(*levels[level])
     messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": task}]
     calls = errors = 0
     t0 = time.time()
     for _ in range(max_steps):
-        msg = chat(url, model, messages, tools)
+        while True:
+            # keep the start of the conversation and its recent turns: small contexts fill up fast
+            if len(messages) > 26:
+                cut = 2
+                while cut < len(messages) - 20 and messages[cut]["role"] == "tool":
+                    cut += 1
+                tail = messages[-20:]
+                while tail and tail[0]["role"] == "tool":
+                    tail = tail[1:]
+                messages = messages[:2] + tail
+            try:
+                msg = chat(url, model, messages, tools)
+                break
+            except requests.HTTPError as e:
+                if _too_long(e) and level + 1 < len(levels):
+                    level += 1
+                    tools = openai_tools(*levels[level])
+                    if verbose:
+                        print("(context too small: tools now %s%s)" % (levels[level][0],
+                                                                       ", compact" if levels[level][1] else ""))
+                    continue
+                if _too_long(e):
+                    raise RuntimeError("the model's context is too small for the tools: load it with a larger "
+                                       "context, e.g. lms load %s --context-length 16384" % model)
+                raise
         tcs = msg.get("tool_calls") or []
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": tcs} if tcs
                         else {"role": "assistant", "content": msg.get("content") or ""})

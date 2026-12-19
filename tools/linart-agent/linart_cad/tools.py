@@ -1178,15 +1178,40 @@ class Cad:
         return out
 
 
-def tool_specs() -> list[dict]:
+# A smaller set for models with an 8k context: the tool list alone is ~7k tokens in full
+CORE = ["new_design", "save", "export", "undo", "list_bodies", "box", "cylinder", "extrude_shape", "hole",
+        "fillet", "shell", "combine", "move", "pattern_grid", "cutout", "port", "vents", "text", "color",
+        "enclosure", "board_mount", "place_on"]
+
+
+def _selected(toolset: str | None):
+    ts = (toolset or os.environ.get("LINART_CAD_TOOLSET") or "full").lower()
+    names = CORE if ts == "core" else list(TOOLS)
+    return [TOOLS[n] for n in names if n in TOOLS]
+
+
+def _compact(schema: dict) -> dict:
+    """The same schema with defaults dropped and argument help cut to its first clause."""
+    props = {}
+    for k, p in schema["properties"].items():
+        q = {kk: vv for kk, vv in p.items() if kk != "default"}
+        if q.get("description"):
+            q["description"] = q["description"].split(";")[0].split(" (")[0][:70]
+        props[k] = q
+    return {"type": "object", "properties": props, "required": schema["required"]}
+
+
+def tool_specs(toolset: str | None = None, compact: bool = False) -> list[dict]:
     """MCP tool list."""
-    return [{"name": t["name"], "description": t["description"], "inputSchema": t["schema"]} for t in TOOLS.values()]
+    return [{"name": t["name"], "description": t["description"],
+             "inputSchema": _compact(t["schema"]) if compact else t["schema"]} for t in _selected(toolset)]
 
 
-def openai_tools() -> list[dict]:
+def openai_tools(toolset: str | None = None, compact: bool = False) -> list[dict]:
     """OpenAI / LM Studio / Ollama function-calling tool list."""
     return [{"type": "function", "function": {"name": t["name"], "description": t["description"],
-                                              "parameters": t["schema"]}} for t in TOOLS.values()]
+                                              "parameters": _compact(t["schema"]) if compact else t["schema"]}}
+            for t in _selected(toolset)]
 
 
 SYSTEM_PROMPT = """You are a CAD operator. You build 3D-printable parts by calling tools, one step at a time.
