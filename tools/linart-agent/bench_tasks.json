@@ -19,7 +19,7 @@
   "expect": {"min_bodies": 5}},
  {"id": "pi_case",
   "task": "Make a case for a Raspberry Pi 4 with 5 mm free space around the board, 25 mm inside height and 2 mm walls, with a lid and screws. Mount the Pi on standoffs 4 mm high in the middle. Add an RJ45 opening and a USB-C opening on the walls, and vents on the right wall. Save as pi_case.",
-  "expect": {"min_bodies": 2, "sizes": {"Case": [99, 70, null]}}},
+  "expect": {"min_bodies": 2, "min_sizes": {"Case": [99, 70, 27]}}},
  {"id": "nameplate",
   "task": "Make a clear nameplate called Sign, 90 x 30 x 3 mm with rounded corners radius 4, and put the text LinArt Labs on top as black inlay text 7 mm high. Export it as a Bambu project named sign.",
   "expect": {"min_bodies": 2, "sizes": {"Sign": [90, 30, 3]}}}

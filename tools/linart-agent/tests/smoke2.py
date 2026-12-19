@@ -8,7 +8,9 @@ from linart_cad import Cad  # noqa: E402
 
 cad = Cad()
 steps = [
-    ("enclosure", {"name": "Pi", "inner_width": 95, "inner_depth": 66, "inner_height": 25, "screws": True}),
+    ("enclosure", {"name": "Tight", "inner_width": 85, "inner_depth": 55, "inner_height": 20, "x": -150}),
+    ("board_mount", {"case": "Tight Case", "board": "raspberry_pi_4", "x": -150, "y": 0}),  # must refuse
+    ("enclosure", {"name": "Pi", "board": "raspberry_pi_4", "clearance": 5, "inner_height": 25, "screws": True}),
     ("board_mount", {"case": "Pi Case", "board": "raspberry_pi_4", "x": 0, "y": 0, "standoff_height": 4}),
     ("port", {"body": "Pi Case", "face": "left", "kind": "usb_c", "u": -15, "v": 9}),
     ("port", {"body": "Pi Case", "face": "back", "kind": "rj45", "u": 30, "v": 14}),

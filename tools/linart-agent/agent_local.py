@@ -104,6 +104,15 @@ def run(task: str, model: str, url: str, cad: Cad, max_steps: int = 40, verbose:
             "bodies": cad._summary(50)}
 
 
+def _find(bodies: dict, name: str):
+    """The body the task means: an exact name, else the biggest whose name contains it."""
+    n = name.lower()
+    if n in bodies:
+        return bodies[n]
+    hits = [v for k, v in bodies.items() if n in k]
+    return max(hits, key=lambda b: b["volume_mm3"]) if hits else None
+
+
 def check(result: dict, expect: dict) -> list[str]:
     """Problems with the finished design, by the task's expectations (empty list = pass)."""
     bodies = {b["name"].lower(): b for b in result["bodies"]}
@@ -111,7 +120,7 @@ def check(result: dict, expect: dict) -> list[str]:
     if "min_bodies" in expect and len(bodies) < expect["min_bodies"]:
         bad.append("only %d bodies, expected at least %d" % (len(bodies), expect["min_bodies"]))
     for name, size in (expect.get("sizes") or {}).items():
-        b = next((v for k, v in bodies.items() if name.lower() in k), None)
+        b = _find(bodies, name)
         if not b:
             bad.append("no body named like %r" % name)
             continue
@@ -119,8 +128,14 @@ def check(result: dict, expect: dict) -> list[str]:
             if want is not None and abs(b["size"][i] - want) > max(0.5, 0.02 * want):
                 bad.append("%s size %s, expected %s" % (b["name"], b["size"], size))
                 break
+    for name, size in (expect.get("min_sizes") or {}).items():
+        b = _find(bodies, name)
+        if not b:
+            bad.append("no body named like %r" % name)
+        elif any(want is not None and b["size"][i] < want - 0.5 for i, want in enumerate(size)):
+            bad.append("%s size %s, expected at least %s" % (b["name"], b["size"], size))
     for name, (lo, hi) in (expect.get("volume_range") or {}).items():
-        b = next((v for k, v in bodies.items() if name.lower() in k), None)
+        b = _find(bodies, name)
         if b and not (lo <= b["volume_mm3"] <= hi):
             bad.append("%s volume %.0f outside %s..%s" % (b["name"], b["volume_mm3"], lo, hi))
     return bad

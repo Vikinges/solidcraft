@@ -933,6 +933,17 @@ class Cad:
         x, y, sh = _num(x), _num(y), _num(standoff_height)
         floor = self._floor_top(c, x, y)
         x0, y0 = x - bw / 2, y - bd / 2
+        # the board itself must fit: no wall or corner post where its edge will be
+        zb = floor + sh + _num(board_thickness) / 2
+        probe = [(x0 + 0.2, y0 + 0.2), (x0 + bw - 0.2, y0 + 0.2), (x0 + 0.2, y0 + bd - 0.2),
+                 (x0 + bw - 0.2, y0 + bd - 0.2), (x, y0 + 0.2), (x, y0 + bd - 0.2), (x0 + 0.2, y), (x0 + bw - 0.2, y)]
+        r = self._call("inspect.classify_points", body=c, points=[[px, py, zb] for px, py in probe])
+        res = r.get("results") if isinstance(r, dict) else r
+        hits = [p for p, k in zip(probe, res or []) if (k.get("class") if isinstance(k, dict) else k) != "outside"]
+        if hits:
+            raise CadError("the %gx%g mm board at (%g, %g) hits the case (a wall or corner post) at %s. Make the case "
+                           "bigger (enclosure with board=%s and a larger clearance), or move the board." % (
+                               bw, bd, x, y, [[round(a, 1), round(b_, 1)] for a, b_ in hits[:3]], key))
         if holes:
             od = sc_d + 3.5
             pilot = round(sc_d * 0.85, 2)  # self-tapping into plastic
@@ -1142,13 +1153,27 @@ class Cad:
           wall="wall and floor thickness (2 is a good FDM default)", corner_radius="outside corner radius",
           lid="true: also make a lid (shown above the case; print it upside down)",
           screws="true: corner posts with M3 screw holes, countersunk holes in the lid",
-          x="X of the case centre", y="Y of the case centre")
-    def enclosure(self, name: str, inner_width: float, inner_depth: float, inner_height: float, wall: float = 2.0,
-                  corner_radius: float = 4.0, lid: bool = True, screws: bool = True, x: float = 0,
-                  y: float = 0) -> dict:
+          x="X of the case centre", y="Y of the case centre",
+          board="optional board preset (raspberry_pi_4, pi_zero, esp32_devkit, ...): the inside is sized for it",
+          clearance="with board: free space between the board edge and the inside wall")
+    def enclosure(self, name: str, inner_height: float, inner_width: float = 0, inner_depth: float = 0,
+                  wall: float = 2.0, corner_radius: float = 4.0, lid: bool = True, screws: bool = True,
+                  x: float = 0, y: float = 0, board: str = "", clearance: float = 3.0) -> dict:
         iw, idp, ih, w = _num(inner_width), _num(inner_depth), _num(inner_height), _num(wall)
+        note = ""
+        if board:
+            key = str(board).lower()
+            if not BOARDS.get(key):
+                raise CadError("board must be one of %s" % ", ".join(k for k in BOARDS if BOARDS[k]))
+            bw, bd = BOARDS[key][0], BOARDS[key][1]
+            c = _num(clearance, "clearance")
+            if _bool(screws) and c < 7.5:  # the corner screw posts (7 mm) would sit under the board's corners
+                note = " Clearance raised from %g to 7.5 mm so the corner screw posts clear the board." % c
+                c = 7.5
+            iw, idp = bw + 2 * c, bd + 2 * c
+            note = " Inside sized for %s (%gx%g mm) with %g mm clearance.%s" % (key, bw, bd, c, note)
         if min(iw, idp, ih) <= 0 or w <= 0:
-            raise CadError("inner sizes and wall must be > 0")
+            raise CadError("give inner_width, inner_depth (or a board) and inner_height, all > 0, and wall > 0")
         x, y = _num(x), _num(y)
         ow, od = iw + 2 * w, idp + 2 * w
         lip, gap, lip_h, post = 1.2, 0.25, 3.0, 7.0
@@ -1203,8 +1228,9 @@ class Cad:
                     self._call("solid.hole", position=[px, py, "%s + %s + 1" % (Z0, W)], direction=[0, 0, -1],
                                clearance="M3", head="ISO 10642", depth="%s + 1" % W, targets=[lid_body])
             made.append(lid_body)
-        return self._ok("made enclosure %s: outside %.1f x %.1f x %.1f mm. Resize it any time with set_parameter: "
-                        "%s, %s, %s, %s, %s" % (", ".join(made), ow, od, ih + w, IW, ID, IH, W, R),
+        return self._ok("made enclosure %s: outside %.1f x %.1f x %.1f mm, inside %.1f x %.1f x %.1f.%s Resize it any "
+                        "time with set_parameter: %s, %s, %s, %s, %s" % (
+                            ", ".join(made), ow, od, ih + w, iw, idp, ih, note, IW, ID, IH, W, R),
                         parts=made, parameters=[IW, ID, IH, W, R])
 
     def _rr_extrude(self, name, x, y, wexpr, dexpr, rexpr, offset, height, op, target, negative=False):
