@@ -1,0 +1,68 @@
+[
+ {
+  "task": "plate",
+  "pass": true,
+  "problems": [],
+  "calls": 1,
+  "errors": 0,
+  "seconds": 28.9
+ },
+ {
+  "task": "enclosure",
+  "pass": true,
+  "problems": [],
+  "calls": 4,
+  "errors": 1,
+  "seconds": 25.0
+ },
+ {
+  "task": "bracket",
+  "pass": false,
+  "problems": [
+   "Bracket size [40.0, 30.0, 30.0], expected [40, 30, 34]"
+  ],
+  "calls": 2,
+  "errors": 1,
+  "seconds": 25.9
+ },
+ {
+  "task": "knob",
+  "pass": true,
+  "problems": [],
+  "calls": 3,
+  "errors": 0,
+  "seconds": 288.2
+ },
+ {
+  "task": "tray",
+  "pass": true,
+  "problems": [],
+  "calls": 3,
+  "errors": 0,
+  "seconds": 10.9
+ },
+ {
+  "task": "spacers",
+  "pass": true,
+  "problems": [],
+  "calls": 4,
+  "errors": 1,
+  "seconds": 8.8
+ },
+ {
+  "task": "pi_case",
+  "pass": true,
+  "problems": [],
+  "calls": 13,
+  "errors": 11,
+  "seconds": 140.1
+ },
+ {
+  "task": "nameplate",
+  "pass": true,
+  "problems": [],
+  "calls": 2,
+  "errors": 0,
+  "seconds": 12.5
+ }
+]
