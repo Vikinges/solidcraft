@@ -41,5 +41,5 @@ Later:
 | 8 | `text` mode inlay (separate coloured body) | this round |
 | 9 | `place_on`, `batch`, `check_print` | this round |
 | 10 | Bench: 10 tasks x 3 local models (qwen3.8-27b, qwen4-35b-a3b, gpt-oss-20b) | this round |
-| 11 | Parametric enclosure, snap-fit lid, DIN clip | next |
+| 11 | Parametric enclosure (done: sizes are parameters, set_parameter resizes); snap-fit lid, DIN clip | partly done |
 | 12 | Timeline editing for imported Fusion designs | next |

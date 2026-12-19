@@ -1151,41 +1151,88 @@ class Cad:
             raise CadError("inner sizes and wall must be > 0")
         x, y = _num(x), _num(y)
         ow, od = iw + 2 * w, idp + 2 * w
-        r = max(0.6, min(_num(corner_radius), min(ow, od) / 2 - 0.5))
-        ri = max(0.3, r - w)
-        post = 7.0 if screws else 0
+        lip, gap, lip_h, post = 1.2, 0.25, 3.0, 7.0
+        # the lid's lip needs room inside the corner radius; small radii are raised to fit it
+        r = max(w + gap + lip + 0.4, min(_num(corner_radius), min(ow, od) / 2 - 0.5))
         if _bool(screws) and min(iw, idp) < 2 * post + 4:
             raise CadError("inside too small for screw posts: make it at least %.0f mm or set screws=false" % (2 * post + 4))
-        case = self.extrude_shape(name + " Case", "rounded_rectangle", ih + w, cx=x, cy=y, width=ow, length=od,
-                                  radius=r)["body"]
-        self.extrude_shape("cavity", "rounded_rectangle", ih + 1, offset=w, cx=x, cy=y, width=iw, length=idp,
-                           radius=ri, operation="cut", target=case)
+        # Every size is a parameter, so the whole case follows set_parameter later (resize without rebuilding)
+        pre = "".join(c if c.isalnum() else "_" for c in name).strip("_") or "Box"
+        if pre[0].isdigit():
+            pre = "E_" + pre
+        k = 1
+        while True:
+            P = {kk: "%s%s_%s" % (pre, "" if k == 1 else str(k), kk) for kk in ("inner_w", "inner_d", "inner_h", "wall", "radius")}
+            try:
+                for kk, val in zip(("inner_w", "inner_d", "inner_h", "wall", "radius"), (iw, idp, ih, w, r)):
+                    self._call("parameters.add", name=P[kk], expression="%g mm" % val)
+                break
+            except CadError as e:
+                if "exist" not in str(e) and "already" not in str(e) or k > 9:
+                    raise
+                k += 1
+        IW, ID, IH, W, R = (P[kk] for kk in ("inner_w", "inner_d", "inner_h", "wall", "radius"))
+        OW, OD = "(%s + 2*%s)" % (IW, W), "(%s + 2*%s)" % (ID, W)
+        case = self._rr_extrude(name + " Case", x, y, OW, OD, R, 0, "%s + %s" % (IH, W), "new", "")
+        self._rr_extrude("cavity", x, y, IW, ID, "%s - %s" % (R, W), W, "%s + 1" % IH, "cut", case)
         made = [case]
-        corners = [(x + sx * (iw / 2 - post / 2), y + sy * (idp / 2 - post / 2)) for sx in (-1, 1) for sy in (-1, 1)]
+        signs = [(sx, sy) for sx in (-1, 1) for sy in (-1, 1)]
+
+        def corner(sx, sy):
+            return ["%g + %d*(%s/2 - %g)" % (x, sx, IW, post / 2), "%g + %d*(%s/2 - %g)" % (y, sy, ID, post / 2)]
         if _bool(screws):
-            for px, py in corners:
-                self.cylinder("post", post, ih + 0.01, px, py, w - 0.01, operation="join", target=case)
-                self._call("solid.hole", position=[px, py, ih + w + 1], direction=[0, 0, -1], diameter=2.5,
-                           depth=min(ih - 1, 10), targets=[case])
+            for sx, sy in signs:
+                px, py = corner(sx, sy)
+                self._feature("solid.cylinder", "post", "join", case, diameter=post, height="%s + 0.01" % IH,
+                              base=[px, py, "%s - 0.01" % W], axis="Z")
+                self._call("solid.hole", position=[px, py, "%s + %s + 1" % (IH, W)], direction=[0, 0, -1],
+                           diameter=2.5, depth=min(ih - 1, 10), targets=[case])
         if _bool(lid):
-            z0 = ih + w + 5
-            lid_body = self.extrude_shape(name + " Lid", "rounded_rectangle", w, offset=z0, cx=x, cy=y, width=ow,
-                                          length=od, radius=r)["body"]
-            lip, gap, lip_h = 1.2, 0.25, 3.0
-            self.extrude_shape("lip", "rounded_rectangle", -lip_h, offset=z0, cx=x, cy=y, width=iw - 2 * gap,
-                               length=idp - 2 * gap, radius=max(0.3, ri - gap), operation="join", target=lid_body)
-            self.extrude_shape("lip inside", "rounded_rectangle", -lip_h - 0.01, offset=z0, cx=x, cy=y,
-                               width=iw - 2 * gap - 2 * lip, length=idp - 2 * gap - 2 * lip,
-                               radius=max(0.3, ri - gap - lip), operation="cut", target=lid_body)
+            Z0 = "(%s + %s + 5)" % (IH, W)
+            lid_body = self._rr_extrude(name + " Lid", x, y, OW, OD, R, Z0, W, "new", "")
+            self._rr_extrude("lip", x, y, "%s - %g" % (IW, 2 * gap), "%s - %g" % (ID, 2 * gap),
+                             "%s - %s - %g" % (R, W, gap), Z0, "%g" % lip_h, "join", lid_body, negative=True)
+            self._rr_extrude("lip inside", x, y, "%s - %g" % (IW, 2 * gap + 2 * lip), "%s - %g" % (ID, 2 * gap + 2 * lip),
+                             "%s - %s - %g" % (R, W, gap + lip), Z0, "%g" % (lip_h + 0.01), "cut", lid_body,
+                             negative=True)
             if _bool(screws):
-                for px, py in corners:  # the lip clears the posts
-                    self.cylinder("post clearance", post + 1.0, lip_h + 0.02, px, py, z0 - lip_h - 0.01,
-                                  operation="cut", target=lid_body)
-                    self._call("solid.hole", position=[px, py, z0 + w + 1], direction=[0, 0, -1], clearance="M3",
-                               head="ISO 10642", depth=w + 1, targets=[lid_body])
+                for sx, sy in signs:  # the lip clears the posts; countersunk M3 holes
+                    px, py = corner(sx, sy)
+                    self._feature("solid.cylinder", "post clearance", "cut", lid_body, diameter=post + 1.0,
+                                  height=lip_h + 0.02, base=[px, py, "%s - %g" % (Z0, lip_h + 0.01)], axis="Z")
+                    self._call("solid.hole", position=[px, py, "%s + %s + 1" % (Z0, W)], direction=[0, 0, -1],
+                               clearance="M3", head="ISO 10642", depth="%s + 1" % W, targets=[lid_body])
             made.append(lid_body)
-        return self._ok("made enclosure %s: outside %.1f x %.1f x %.1f mm" % (", ".join(made), ow, od, ih + w),
-                        parts=made)
+        return self._ok("made enclosure %s: outside %.1f x %.1f x %.1f mm. Resize it any time with set_parameter: "
+                        "%s, %s, %s, %s, %s" % (", ".join(made), ow, od, ih + w, IW, ID, IH, W, R),
+                        parts=made, parameters=[IW, ID, IH, W, R])
+
+    def _rr_extrude(self, name, x, y, wexpr, dexpr, rexpr, offset, height, op, target, negative=False):
+        """A rounded rectangle centred on (x, y) on a horizontal plane, extruded; every size an expression."""
+        sname = self._next_sketch(name)
+        self._call("sketch.create", plane="XY", offset=offset if isinstance(offset, str) else float(offset), name=sname)
+        try:
+            self._call("sketch.rectangle.rounded", p0=["%g - (%s)/2" % (x, wexpr), "%g - (%s)/2" % (y, dexpr)],
+                       p1=["%g + (%s)/2" % (x, wexpr), "%g + (%s)/2" % (y, dexpr)], radius=rexpr)
+            self._call("sketch.finish")
+        except Exception:
+            try:
+                self._call("sketch.cancel")
+            except Exception:
+                pass
+            raise
+        params: dict[str, Any] = {"sketch": sname, "distance": height, "operation": op}
+        if negative:
+            params["direction"] = "negative"
+        if op == "new":
+            params["body_name"] = self._free_name(name)
+            r = self._call("solid.extrude", **params)
+            return self._rename_created(r, name)
+        params["targets"] = [target]
+        before = self._vol(target)
+        self._call("solid.extrude", **params)
+        self._check_changed(target, before, op)
+        return target
 
     # ------------------------------------------------------------------ dispatch
     def run_tool(self, name: str, args: dict | None) -> dict:
