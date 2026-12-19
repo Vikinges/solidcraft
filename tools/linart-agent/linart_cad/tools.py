@@ -610,7 +610,13 @@ class Cad:
             if dd <= 0:
                 raise CadError("diameter must be > 0")
             params["diameter"] = dd
-        self._call("solid.hole", **params)
+        try:
+            self._call("solid.hole", **params)
+        except CadError as e:
+            if "not on a face" in str(e) or "no face" in str(e):
+                raise CadError("there is no material of %r at (%g, %g) on its %s face (is a hole or opening already "
+                               "there?). Pick a point on solid material." % (b["name"], u, v, face))
+            raise
         return self._ok("drilled %s hole in %r at (%g, %g) from %s" % (
             screw or "%g mm" % params.get("diameter", 0), b["name"], u, v, face))
 
@@ -647,16 +653,22 @@ class Cad:
 
     @tool("Combine two bodies: join (union), cut (subtract tool_body from target) or intersect.",
           target="body that keeps the result", tool_body="the other body", operation="join, cut or intersect",
-          keep_tool="true: keep the tool body afterwards")
-    def combine(self, target: str, tool_body: str, operation: str = "join", keep_tool: bool = False) -> dict:
+          keep_tool="true: keep the tool body afterwards", result_name="optional new name for the result")
+    def combine(self, target: str, tool_body: str, operation: str = "join", keep_tool: bool = False,
+                result_name: str = "") -> dict:
         op = (operation or "join").lower()
         if op not in ("join", "cut", "intersect"):
             raise CadError("operation must be join, cut or intersect")
         t, k = self._body(target)["name"], self._body(tool_body)["name"]
         if t == k:
             raise CadError("target and tool_body must be different bodies")
+        before = self._vol(t)
         self._call("solid.combine", target=t, tools=[k], operation=op, keep_tools=_bool(keep_tool), touching="one_body")
-        return self._ok("%s %r with %r" % (op, t, k))
+        if op == "cut":
+            self._check_changed(t, before, "cut")
+        if result_name and result_name != t:
+            t = (self._call("body.rename", body=t, name=result_name) or {}).get("name") or result_name
+        return self._ok("%s -> %r (with %r)" % (op, t, k), body=t)
 
     @tool("Move and/or rotate a body (or a copy of it).",
           body="body name", dx="move along X mm", dy="move along Y mm", dz="move along Z mm",
@@ -677,6 +689,9 @@ class Cad:
         if _bool(copy):
             made = self._rename_created(r, new_name or b["name"] + " copy")
             return self._ok("copied %r to %r" % (b["name"], made), body=made)
+        if new_name and new_name != b["name"]:  # models use move(new_name) to rename: do what they mean
+            nn = (self._call("body.rename", body=b["name"], name=new_name) or {}).get("name") or new_name
+            return self._ok("moved %r and renamed it %r" % (b["name"], nn))
         return self._ok("moved %r" % b["name"])
 
     @tool("Mirror a body across a plane: makes a mirrored copy, or joins the mirror image to the body.",
@@ -799,13 +814,34 @@ class Cad:
           body="body to cut", face="face to cut into", u="centre, first face coordinate",
           v="centre, second face coordinate", shape="rectangle, rounded_rectangle, circle or slot",
           width="size along u (circle: diameter)", height="size along v", radius="rounded_rectangle corner radius",
-          depth="0 = through this wall only; otherwise depth in mm")
+          depth="0 = through this wall only; otherwise depth in mm",
+          allow_edge="true: the opening may run past the edge of the face (a notch)", label="optional name for it")
     def cutout(self, body: str, face: str, u: float, v: float, shape: str = "rectangle", width: float = 10,
-               height: float = 5, radius: float = 1.0, depth: float = 0) -> dict:
+               height: float = 5, radius: float = 1.0, depth: float = 0, allow_edge: bool = False,
+               label: str = "") -> dict:
         b = self._body(body)
         face = (face or "front").lower()
         plane, us, n, level = self._frame(b["name"], face, out=0.5)
         u, v = _num(u, "u"), _num(v, "v")
+        w, h = _num(width, "width"), (_num(width) if (shape or "") == "circle" else _num(height, "height"))
+        axis, _ = FACES[face]
+        others = [i for i in range(3) if i != axis]
+        lo, hi = b["bbox"]["min"], b["bbox"]["max"]
+        ulo, uhi, vlo, vhi = lo[others[0]], hi[others[0]], lo[others[1]], hi[others[1]]
+        if not _bool(allow_edge) and (u - w / 2 < ulo or u + w / 2 > uhi or v - h / 2 < vlo or v + h / 2 > vhi):
+            raise CadError("a %gx%g opening at (%g, %g) runs past the edge of the %s face, which spans %s %.2f..%.2f "
+                           "and %s %.2f..%.2f. Move it inwards or make it smaller (allow_edge=true for a notch)." % (
+                               w, h, u, v, face, "XYZ"[others[0]], ulo, uhi, "XYZ"[others[1]], vlo, vhi))
+        key = (b["name"], face)
+        if not hasattr(self, "_openings"):
+            self._openings = {}
+        for (ou, ov, ow, oh, olabel) in self._openings.get(key, []):
+            if abs(u - ou) < (w + ow) / 2 + 1.0 and abs(v - ov) < (h + oh) / 2 + 1.0:
+                if abs(u - ou) < 0.01 and abs(v - ov) < 0.01 and abs(w - ow) < 0.01 and abs(h - oh) < 0.01:
+                    return self._ok("the %s opening at (%g, %g) on the %s of %r is already cut: nothing to do" % (
+                        olabel, u, v, face, b["name"]))
+                raise CadError("this opening would overlap the %s opening at (%g, %g) (%gx%g) on the %s of %r. "
+                               "Move it so they are at least 1 mm apart." % (olabel, ou, ov, ow, oh, face, b["name"]))
         inward = [-c for c in n]
         if depth:
             dep = _num(depth, "depth")
@@ -827,6 +863,7 @@ class Cad:
         self._call("solid.extrude", sketch=sname, distance=0.5 + dep, direction="negative", operation="cut",
                    targets=[b["name"]])
         self._check_changed(b["name"], before, "cut")
+        self._openings.setdefault(key, []).append((u, v, w, h, label or shape))
         return self._ok("cut a %s %gx%g opening %.2f mm deep into the %s of %r at (%g, %g)" % (
             shape, _num(width), _num(height), dep, face, b["name"], u, v))
 
@@ -842,7 +879,7 @@ class Cad:
         shape, w, h = PORTS[k]
         if _bool(rotate):
             w, h = h, w
-        r = self.cutout(body, face, u, v, shape=shape, width=w, height=h, radius=1.0)
+        r = self.cutout(body, face, u, v, shape=shape, width=w, height=h, radius=1.0, label=k)
         r["message"] = "%s port: %s" % (k, r["message"])
         return r
 
@@ -858,9 +895,9 @@ class Cad:
         for i in range(n):
             off = (i - (n - 1) / 2) * _num(spacing)
             if _bool(vertical):
-                self.cutout(body, face, _num(u) + off, v, shape="slot", width=width, height=length)
+                self.cutout(body, face, _num(u) + off, v, shape="slot", width=width, height=length, label="vent")
             else:
-                self.cutout(body, face, u, _num(v) + off, shape="slot", width=length, height=width)
+                self.cutout(body, face, u, _num(v) + off, shape="slot", width=length, height=width, label="vent")
             made += 1
         return self._ok("cut %d vent slots into the %s of %r" % (made, face, self._body(body)["name"]))
 
@@ -1181,7 +1218,7 @@ class Cad:
 # A smaller set for models with an 8k context: the tool list alone is ~7k tokens in full
 CORE = ["new_design", "save", "export", "undo", "list_bodies", "box", "cylinder", "extrude_shape", "hole",
         "fillet", "shell", "combine", "move", "pattern_grid", "cutout", "port", "vents", "text", "color",
-        "enclosure", "board_mount", "place_on"]
+        "enclosure", "board_mount", "place_on", "rename", "delete"]
 
 
 def _selected(toolset: str | None):
