@@ -610,6 +610,23 @@ class Translator:
         if not bodies or not tool:
             raise ValueError("split not read: %s" % it.get("field_errors"))
         out = []
+        if tool.get("kind") == "BRepBody":  # split by a whole body: the part inside it and the part outside
+            if not tool.get("body"):
+                raise ValueError("split by a body whose name the dump did not record (export the history again)")
+            t_sc = self.body(tool["body"])
+            for b in bodies:
+                sc_b = self.body(b)
+                before = {x["name"] for x in self.d.measure().get("bodies", [])}
+                r = self.call("solid.move", bodies=[sc_b], copy=True, translate=[0, 0, 0])
+                cp = (r.get("created_bodies") or [None])[0]
+                self.call("solid.combine", target=cp, tools=[t_sc], operation="intersect", keep_tools=True)
+                self.call("solid.combine", target=sc_b, tools=[t_sc], operation="cut", keep_tools=True)
+                pieces = [x["name"] for x in self.d.measure().get("bodies", []) if x["name"] not in before]
+                new = [n for n in self._new_names(it) if n.startswith(b.split(" (")[0])] or self._new_names(it)
+                self.name_created({"created_bodies": [sc_b] + pieces}, [b] + new, it.get("after"),
+                                  it.get("after_center"))
+                out += pieces
+            return "%d pieces (split by body %s)" % (len(out), t_sc)
         for b in bodies:
             sc_b = self.body(b)
             params = {"body": sc_b, "name": it.get("name")}

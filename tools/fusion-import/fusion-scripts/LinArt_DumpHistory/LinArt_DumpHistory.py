@@ -242,6 +242,8 @@ def plane_of(tool, m):
         planar = tool.geometry.objectType.endswith('Plane')
         return {'kind': to, 'planar': planar, 'origin': p3(to_world(q, m)), 'normal': v3(n),
                 'body': tool.body.name}
+    if to == 'BRepBody':  # split by a whole body
+        return {'kind': to, 'body': tool.name}
     return {'kind': to}
 
 
@@ -287,7 +289,7 @@ def dump_more(ent, ot, comp, design):
     elif ot == 'DeleteFaceFeature':
         def faces():
             fl = []
-            for attr in ('deletedFaces', 'facesToDelete', 'inputEntities'):
+            for attr in ('deletedFaces', 'facesToDelete', 'inputEntities', 'faces', 'deleteFaces', 'faceSet'):
                 try:
                     coll = getattr(ent, attr)
                 except Exception:
@@ -297,6 +299,7 @@ def dump_more(ent, ot, comp, design):
                     fl.append({'point': p3(to_world(f.pointOnFace, m)), 'body': f.body.name})
                 if fl:
                     return fl
+            out['delete_attrs'] = [a for a in dir(ent) if 'face' in a.lower() or 'input' in a.lower()]
             return fl
         safe('faces', faces)
     elif ot == 'LoftFeature':
@@ -467,9 +470,14 @@ def dump(app, fid):
                 break
         items = []
         prev_after, prev_boxes = {}, {}
+        t_start = time.time()
+        truncated = False
         for i in range(tl.count):
             it = tl.item(i)
             rec = {'index': i, 'suppressed': it.isSuppressed, 'health': it.healthState}
+            if time.time() - t_start > 1200:  # a heavy assembly: keep what was read, go on to the next design
+                truncated = True
+                break
             if it.isGroup:
                 rec['type'] = 'Group'
                 items.append(rec)
@@ -517,6 +525,9 @@ def dump(app, fid):
                         pass
             except Exception:
                 rec['error'] = traceback.format_exc().splitlines()[-1]
+            if time.time() - t_start > 600:  # past 10 minutes: no more per-step snapshots, only the steps
+                items.append(rec)
+                continue
             try:  # every body's volume right after this step, to compare the rebuild step by step
                 it.rollTo(False)
                 after, centers, boxes = {}, {}, {}
@@ -600,7 +611,7 @@ def dump(app, fid):
                 rec.pop('step_error', None)
             except Exception:
                 rec['step_error'] = traceback.format_exc().splitlines()[-1]
-        return {'name': doc.name, 'id': fid, 'dump_version': 2, 'params': params, 'timeline': items, 'bodies': bodies,
+        return {'name': doc.name, 'id': fid, 'dump_version': 2, 'truncated': truncated, 'params': params, 'timeline': items, 'bodies': bodies,
                 'components': [c.name for c in design.allComponents]}
     finally:
         doc.close(False)
@@ -622,6 +633,14 @@ def run(context):
             done = [f for f in os.listdir(HIST) if f.endswith('[%s].json' % short)]
             if done and os.environ.get('LINART_REDUMP') is None and len(ids) > 2:
                 continue  # resumable for a long batch
+            try:  # a design that hung Fusion in an earlier run (started, never finished) is skipped
+                prev = open(LOG, encoding='utf-8', errors='replace').read()
+            except Exception:
+                prev = ''
+            if len(ids) > 2 and ('DUMP START %s' % fid) in prev:
+                log('DUMP SKIP %s: hung an earlier run' % fid)
+                continue
+            log('DUMP START %s' % fid)
             data = dump(app, fid)
             data['path'] = manifest.get(fid, {}).get('path')
             name = re.sub(r'[<>:"/\\|?*]', '_', data['name'])

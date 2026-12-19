@@ -38,5 +38,9 @@ if apply and ids:
     OLD.mkdir(exist_ok=True)
     for f, _ in picked:
         shutil.move(str(f), str(OLD / f.name))
-    (EXPORT / "dump_ids.txt").write_text("\n".join(ids) + "\n", encoding="utf-8")
-    print("dump_ids.txt now lists", len(ids))
+    listed = set((EXPORT / "dump_ids.txt").read_text(encoding="utf-8").split())
+    extra = [i for i in ids if i not in listed]  # the full list already holds them: the dump resumes past done ones
+    if extra:
+        with open(EXPORT / "dump_ids.txt", "a", encoding="utf-8") as f:
+            f.write("\n".join(extra) + "\n")
+    print("moved", len(picked), "old dumps to", OLD, "; added", len(extra), "ids to dump_ids.txt")
