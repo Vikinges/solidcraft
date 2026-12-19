@@ -33,6 +33,25 @@ FACE_WORDS = list(FACES)
 EDGE_WORDS = ["all", "vertical", "top", "bottom", "top_outer", "bottom_outer", "horizontal"]
 TOOLS: dict[str, dict] = {}
 
+# Openings for connectors, sized for the cable's plug (not the bare socket), width x height in mm
+PORTS = {
+    "usb_c": ("slot", 12.5, 7.0), "usb_c_tight": ("slot", 9.6, 3.9), "micro_usb": ("slot", 11.0, 7.0),
+    "usb_a": ("rounded_rectangle", 15.0, 8.0), "rj45": ("rectangle", 16.5, 14.0),
+    "dc_jack": ("circle", 8.0, 8.0), "sd_card": ("rectangle", 13.0, 3.0), "button": ("circle", 4.0, 4.0),
+    "led": ("circle", 3.2, 3.2), "cable": ("circle", 6.0, 6.0), "m12": ("circle", 12.2, 12.2),
+    "hdmi_micro": ("rounded_rectangle", 11.0, 7.0), "jst_cable": ("rounded_rectangle", 8.0, 5.0),
+}
+# Boards: size (x, y), mounting holes from the board's lower-left corner (empty = no holes: edge clips)
+BOARDS = {
+    "custom": None,
+    "raspberry_pi_4": (85.0, 56.0, [(3.5, 3.5), (61.5, 3.5), (3.5, 52.5), (61.5, 52.5)], 2.5),
+    "raspberry_pi_5": (85.0, 56.0, [(3.5, 3.5), (61.5, 3.5), (3.5, 52.5), (61.5, 52.5)], 2.5),
+    "pi_zero": (65.0, 30.0, [(3.5, 3.5), (61.5, 3.5), (3.5, 26.5), (61.5, 26.5)], 2.5),
+    "esp32_devkit": (55.5, 28.5, [], 0),
+    "esp32_s3_devkitc": (69.0, 26.5, [], 0),
+    "esp32_c6_supermini": (23.0, 18.5, [], 0),
+}
+
 
 class CadError(Exception):
     """A mistake the model can fix: the message says how."""
@@ -51,8 +70,11 @@ def tool(desc: str, **params: str):
                    "list": "array"}.get(ann.split("|")[0].strip(), "string")
             prop: dict[str, Any] = {"type": typ, "description": params.get(name, "")}
             if typ == "array":
-                prop["items"] = {"type": "array", "items": {"type": "number"}} if name == "points" else {"type": "string"}
+                prop["items"] = {"type": "array", "items": {"type": "number"}} if name == "points" else \
+                    {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}},
+                     "required": ["tool", "args"]} if name == "steps" else {"type": "string"}
             enums = {"face": FACE_WORDS, "from_face": FACE_WORDS, "on_face": FACE_WORDS,
+                     "style": ["engrave", "emboss", "inlay"], "kind": list(PORTS), "board": list(BOARDS),
                      "open_face": FACE_WORDS + ["none"], "edges": EDGE_WORDS, "plane": ["XY", "XZ", "YZ"],
                      "axis": ["x", "y", "z"],
                      "shape": ["rectangle", "rounded_rectangle", "circle", "polygon", "slot", "points"]}
@@ -411,12 +433,35 @@ class Cad:
         params["operation"] = op
         if op == "new":
             params["body_name"] = self._free_name(name or "Body")
+        before = self._vol(target) if op != "new" else None
         r = self._call(cmd, **params)
         what = cmd.split(".")[-1]
         if op == "new":
             made = self._rename_created(r, name)
             return self._ok("made %s %r" % (what, made), body=made)
+        self._check_changed(target, before, op)
         return self._ok("%s %s %r" % ("joined" if op == "join" else "cut", what, self._body(target)["name"]))
+
+    def _vol(self, body):
+        try:
+            return self._body(body).get("volume_mm3")
+        except CadError:
+            return None
+
+    def _check_changed(self, target, before, op):
+        """A join or cut that left the target as it was missed it: undo and say where the target is."""
+        after = self._vol(target)
+        if before is None or after is None or abs(after - before) > max(1e-6, 1e-9 * abs(before)):
+            return
+        try:
+            self.d.tool("undo")
+        except Exception:
+            pass
+        b = self._body(target)
+        raise CadError("nothing was %s: the shape does not touch %r, which spans min %s max %s. "
+                       "Move the shape so it overlaps the body." % (
+                           "cut" if op == "cut" else "joined", b["name"],
+                           [round(v, 2) for v in b["bbox"]["min"]], [round(v, 2) for v in b["bbox"]["max"]]))
 
     # ------------------------------------------------------------------ tools: sketch + extrude
     @tool("Draw one 2D shape on a plane and extrude it: a new body, or join/cut it into a body. "
@@ -515,10 +560,12 @@ class Cad:
             params["body_name"] = self._free_name(name or "Body")
         else:
             raise CadError("operation must be new, join or cut")
+        before = self._vol(target) if op != "new" else None
         r = self._call("solid.extrude", **params)
         if op == "new":
             made = self._rename_created(r, name)
             return self._ok("extruded %r" % made, body=made)
+        self._check_changed(target, before, op)
         return self._ok("%s %r" % ("joined to" if op == "join" else "cut from", self._body(target)["name"]))
 
     # ------------------------------------------------------------------ tools: features
@@ -674,25 +721,314 @@ class Cad:
                    count=int(count), angle="%g deg" % _num(angle), join=_bool(join))
         return self._ok("patterned %r %d times around (%g, %g)" % (b["name"], int(count), _num(cx), _num(cy)))
 
-    @tool("Write text on a flat face of a body: engraved (cut in) or embossed (raised). For labels and logos.",
+    def _frame(self, body: str, face: str, out: float = 0.0):
+        """Sketch plane on a body's outer face, so that sketch (x, y) = (us * u, v) in the face's coordinates.
+        Returns (plane dict, us, outward normal, the face plane's coordinate). out moves the plane outwards."""
+        face = (face or "top").lower()
+        if face not in FACES:
+            raise CadError("face must be one of %s" % ", ".join(FACE_WORDS))
+        p = self._face_point(body, face)
+        axis, sign = FACES[face]
+        frames = {"top": ([1, 0, 0], [0, 1, 0], 1), "bottom": ([-1, 0, 0], [0, 1, 0], -1),
+                  "front": ([1, 0, 0], [0, 0, 1], 1), "back": ([-1, 0, 0], [0, 0, 1], -1),
+                  "right": ([0, 1, 0], [0, 0, 1], 1), "left": ([0, -1, 0], [0, 0, 1], -1)}
+        xd, yd, us = frames[face]
+        n = [0.0, 0.0, 0.0]
+        n[axis] = float(sign)
+        origin = [0.0, 0.0, 0.0]
+        origin[axis] = p[axis] + sign * out
+        return {"origin": origin, "x_dir": xd, "y_dir": yd}, us, n, p[axis]
+
+    def _world(self, face: str, u: float, v: float, level: float):
+        axis, _ = FACES[face]
+        others = [i for i in range(3) if i != axis]
+        w = [0.0, 0.0, 0.0]
+        w[others[0]], w[others[1]], w[axis] = u, v, level
+        return w
+
+    def _depth_through(self, body: str, start: list, inward: list, maxd: float = 80.0) -> float:
+        """How far from `start` (on the face) along `inward` the material goes before the first gap."""
+        def classify(ds):
+            pts = [[start[i] + inward[i] * d for i in range(3)] for d in ds]
+            r = self._call("inspect.classify_points", body=body, points=pts)
+            res = r.get("results") if isinstance(r, dict) else r
+            return [x.get("class") if isinstance(x, dict) else x for x in (res or [])]
+        step = 0.25
+        ds = [0.05 + step * k for k in range(int(maxd / step))][:256]
+        cls = classify(ds)
+        seen_inside = False
+        for i, c in enumerate(cls):
+            if c == "inside":
+                seen_inside = True
+            elif seen_inside and c == "outside":
+                lo = ds[i - 1]
+                fine = [lo + 0.01 * k for k in range(1, 26)]
+                fc = classify(fine)
+                for d, c2 in zip(fine, fc):
+                    if c2 == "outside":
+                        return d
+                return ds[i]
+        if not seen_inside:
+            raise CadError("there is no material of %r behind that point on the face" % body)
+        return ds[min(len(ds), len(cls)) - 1]
+
+    def _draw(self, shape, cx, cy, width, height, radius=1.0):
+        shape = (shape or "rectangle").lower()
+        w, h = _num(width, "width"), _num(height, "height")
+        if shape == "circle":
+            self._call("sketch.circle.center", center=[cx, cy], radius=w / 2)
+        elif shape == "rectangle":
+            self._call("sketch.rectangle.center", center=[cx, cy], corner=[cx + w / 2, cy + h / 2])
+        elif shape == "rounded_rectangle":
+            r = min(_num(radius), min(w, h) / 2 - 0.05)
+            self._call("sketch.rectangle.rounded", p0=[cx - w / 2, cy - h / 2], p1=[cx + w / 2, cy + h / 2],
+                       radius=max(0.05, r))
+        elif shape == "slot":
+            if w >= h:
+                half = (w - h) / 2
+                self._call("sketch.slot.center_to_center", p0=[cx - half, cy], p1=[cx + half, cy], width=h)
+            else:
+                half = (h - w) / 2
+                self._call("sketch.slot.center_to_center", p0=[cx, cy - half], p1=[cx, cy + half], width=w)
+        else:
+            raise CadError("shape must be rectangle, rounded_rectangle, circle or slot")
+
+    @tool("Cut an opening into a face of a body, through that wall only (auto depth), or to a given depth. "
+          "u, v are coordinates on the face: top/bottom: u = X, v = Y; front/back: u = X, v = Z; "
+          "left/right: u = Y, v = Z. Use it for port holes, windows, display openings and pockets.",
+          body="body to cut", face="face to cut into", u="centre, first face coordinate",
+          v="centre, second face coordinate", shape="rectangle, rounded_rectangle, circle or slot",
+          width="size along u (circle: diameter)", height="size along v", radius="rounded_rectangle corner radius",
+          depth="0 = through this wall only; otherwise depth in mm")
+    def cutout(self, body: str, face: str, u: float, v: float, shape: str = "rectangle", width: float = 10,
+               height: float = 5, radius: float = 1.0, depth: float = 0) -> dict:
+        b = self._body(body)
+        face = (face or "front").lower()
+        plane, us, n, level = self._frame(b["name"], face, out=0.5)
+        u, v = _num(u, "u"), _num(v, "v")
+        inward = [-c for c in n]
+        if depth:
+            dep = _num(depth, "depth")
+        else:
+            start = self._world(face, u, v, level)
+            dep = self._depth_through(b["name"], start, inward) + 0.05
+        sname = self._next_sketch("cut")
+        self._call("sketch.create", plane=plane, name=sname)
+        try:
+            self._draw(shape, us * u, v, width, height, radius)
+            self._call("sketch.finish")
+        except Exception:
+            try:
+                self._call("sketch.cancel")
+            except Exception:
+                pass
+            raise
+        before = self._vol(b["name"])
+        self._call("solid.extrude", sketch=sname, distance=0.5 + dep, direction="negative", operation="cut",
+                   targets=[b["name"]])
+        self._check_changed(b["name"], before, "cut")
+        return self._ok("cut a %s %gx%g opening %.2f mm deep into the %s of %r at (%g, %g)" % (
+            shape, _num(width), _num(height), dep, face, b["name"], u, v))
+
+    @tool("Cut a connector opening of a standard size into a wall: usb_c (plug size), usb_c_tight, micro_usb, "
+          "usb_a, rj45, dc_jack, sd_card, button, led, cable, m12, hdmi_micro, jst_cable. "
+          "u, v as in cutout (front/back: u = X, v = Z; left/right: u = Y, v = Z).",
+          body="body (usually the case)", face="wall", kind="connector type", u="centre, first face coordinate",
+          v="centre height or second face coordinate", rotate="true: turn the opening 90 degrees")
+    def port(self, body: str, face: str, kind: str, u: float, v: float, rotate: bool = False) -> dict:
+        k = (kind or "").lower()
+        if k not in PORTS:
+            raise CadError("kind must be one of %s" % ", ".join(PORTS))
+        shape, w, h = PORTS[k]
+        if _bool(rotate):
+            w, h = h, w
+        r = self.cutout(body, face, u, v, shape=shape, width=w, height=h, radius=1.0)
+        r["message"] = "%s port: %s" % (k, r["message"])
+        return r
+
+    @tool("Cut a row of ventilation slots into a face.",
+          body="body", face="face for the vents", u="centre of the vent group, first face coordinate",
+          v="centre of the vent group, second face coordinate", count="number of slots", length="slot length",
+          width="slot width", spacing="centre-to-centre distance between slots",
+          vertical="true: slots run along v (upright on a wall); false: along u")
+    def vents(self, body: str, face: str, u: float, v: float, count: int = 5, length: float = 20,
+              width: float = 2, spacing: float = 4, vertical: bool = True) -> dict:
+        n = max(1, int(count))
+        made = 0
+        for i in range(n):
+            off = (i - (n - 1) / 2) * _num(spacing)
+            if _bool(vertical):
+                self.cutout(body, face, _num(u) + off, v, shape="slot", width=width, height=length)
+            else:
+                self.cutout(body, face, u, _num(v) + off, shape="slot", width=length, height=width)
+            made += 1
+        return self._ok("cut %d vent slots into the %s of %r" % (made, face, self._body(body)["name"]))
+
+    @tool("Add mounts for a circuit board inside a case: standoffs with screw pilot holes at the board's "
+          "mounting holes, or corner clips for boards without holes. The board sits standoff_height above the "
+          "inside floor. Presets: raspberry_pi_4, raspberry_pi_5, pi_zero, esp32_devkit, esp32_s3_devkitc, "
+          "esp32_c6_supermini, or custom with your own sizes.",
+          case="the case body", board="preset name or custom", x="X of the board centre", y="Y of the board centre",
+          board_width="custom: board size along X", board_depth="custom: board size along Y",
+          hole_inset="custom: hole distance from the board edges (0 = no holes: clips)",
+          screw="custom: screw size of the holes, e.g. 2.5 for M2.5, 3 for M3",
+          standoff_height="gap between floor and board underside", rotate="true: turn the board 90 degrees",
+          board_thickness="PCB thickness (clips only)")
+    def board_mount(self, case: str, board: str = "custom", x: float = 0, y: float = 0, board_width: float = 0,
+                    board_depth: float = 0, hole_inset: float = 0, screw: float = 3.0, standoff_height: float = 5,
+                    rotate: bool = False, board_thickness: float = 1.6) -> dict:
+        c = self._body(case)["name"]
+        key = (board or "custom").lower()
+        if key not in BOARDS:
+            raise CadError("board must be one of %s" % ", ".join(BOARDS))
+        if BOARDS[key]:
+            bw, bd, holes, sc_d = BOARDS[key]
+        else:
+            bw, bd = _num(board_width, "board_width"), _num(board_depth, "board_depth")
+            if bw <= 0 or bd <= 0:
+                raise CadError("custom board needs board_width and board_depth")
+            ins = _num(hole_inset)
+            holes = [(ins, ins), (bw - ins, ins), (ins, bd - ins), (bw - ins, bd - ins)] if ins > 0 else []
+            sc_d = _num(screw)
+        if _bool(rotate):
+            bw, bd = bd, bw
+            holes = [(hy, hx) for hx, hy in holes]
+        x, y, sh = _num(x), _num(y), _num(standoff_height)
+        floor = self._floor_top(c, x, y)
+        x0, y0 = x - bw / 2, y - bd / 2
+        if holes:
+            od = sc_d + 3.5
+            pilot = round(sc_d * 0.85, 2)  # self-tapping into plastic
+            for hx, hy in holes:
+                px, py = x0 + hx, y0 + hy
+                self._feature("solid.cylinder", "standoff", "join", c, diameter=od, height=sh + 0.01,
+                              base=[px, py, floor - 0.01], axis="Z")
+                self._call("solid.hole", position=[px, py, floor + sh + 1], direction=[0, 0, -1], diameter=pilot,
+                           depth=sh, targets=[c])
+            what = "%d standoffs (%.1f mm, pilot %.2f mm for M%g)" % (len(holes), od, pilot, sc_d)
+        else:
+            t, g = 1.6, 0.3
+            hgt = sh + _num(board_thickness) + 1.5
+            for sx in (-1, 1):
+                for sy in (-1, 1):
+                    cx, cy = x + sx * bw / 2, y + sy * bd / 2
+                    # a pad under the corner and an L of two walls round it
+                    self._feature("solid.box", "pad", "join", c, length=4, width=4, height=sh + 0.01,
+                                  corner=[cx - (4 if sx > 0 else 0), cy - (4 if sy > 0 else 0), floor - 0.01])
+                    self._feature("solid.box", "clip", "join", c, length=6, width=t, height=hgt + 0.01,
+                                  corner=[cx - (6 if sx > 0 else 0) + sx * 0, cy + sy * g + (0 if sy > 0 else -t),
+                                          floor - 0.01])
+                    self._feature("solid.box", "clip", "join", c, length=t, width=6, height=hgt + 0.01,
+                                  corner=[cx + sx * g + (0 if sx > 0 else -t), cy - (6 if sy > 0 else 0),
+                                          floor - 0.01])
+            what = "4 corner pads and clips"
+        return self._ok("board mount for %s %.1fx%.1f mm in %r: %s; board underside at z=%.2f, top at z=%.2f" % (
+            key, bw, bd, c, what, floor + sh, floor + sh + _num(board_thickness)),
+            board_bottom_z=round(floor + sh, 3), board_top_z=round(floor + sh + _num(board_thickness), 3))
+
+    def _floor_top(self, body, x, y):
+        """Z of the first material met going down from above the body at (x, y): the inside floor of a case."""
+        b = self._body(body)
+        top, bot = b["bbox"]["max"][2] + 0.5, b["bbox"]["min"][2] - 0.5
+        n = min(256, max(8, int((top - bot) / 0.1)))
+        pts = [[x, y, top - (top - bot) * k / (n - 1)] for k in range(n)]
+        r = self._call("inspect.classify_points", body=body, points=pts)
+        res = r.get("results") if isinstance(r, dict) else r
+        step = (top - bot) / (n - 1)
+        for p, c in zip(pts, res or []):
+            if (c.get("class") if isinstance(c, dict) else c) in ("inside", "on"):
+                hi = p[2] + step  # refine between the last point above and this one
+                fine = [[x, y, hi - step * k / 50] for k in range(51)]
+                rr = self._call("inspect.classify_points", body=body, points=fine)
+                rres = rr.get("results") if isinstance(rr, dict) else rr
+                for q, c2 in zip(fine, rres or []):
+                    if (c2.get("class") if isinstance(c2, dict) else c2) in ("inside", "on"):
+                        return round(q[2], 3)
+                return p[2]
+        raise CadError("no floor under (%g, %g) in %r" % (x, y, body))
+
+    @tool("Put a body on a face of another body, centred on it (or touching it at the side). "
+          "Saves computing coordinates.", body="body to move", target="body to put it on",
+          face="face of the target to put it against (top = stack on top)", gap="gap in mm (negative = sink in)")
+    def place_on(self, body: str, target: str, face: str = "top", gap: float = 0) -> dict:
+        b, t = self._body(body), self._body(target)
+        face = (face or "top").lower()
+        if face not in FACES:
+            raise CadError("face must be one of %s" % ", ".join(FACE_WORDS))
+        axis, sign = FACES[face]
+        bl, bh, tl, th = b["bbox"]["min"], b["bbox"]["max"], t["bbox"]["min"], t["bbox"]["max"]
+        d = [0.0, 0.0, 0.0]
+        for i in range(3):
+            if i == axis:
+                d[i] = (th[i] + _num(gap) - bl[i]) if sign > 0 else (tl[i] - _num(gap) - bh[i])
+            else:
+                d[i] = (tl[i] + th[i]) / 2 - (bl[i] + bh[i]) / 2
+        self._call("solid.move", bodies=[b["name"]], translate=d)
+        return self._ok("put %r on the %s of %r" % (b["name"], face, t["name"]))
+
+    @tool("Run several tool calls in one go (faster). Stops at the first error and reports it.",
+          steps="list of {tool: name, args: {...}} in order, at most 30")
+    def batch(self, steps: list) -> dict:
+        done = []
+        for i, s in enumerate((steps or [])[:30]):
+            if not isinstance(s, dict) or "tool" not in s:
+                raise CadError("step %d must be {tool, args}" % (i + 1))
+            if s["tool"] == "batch":
+                raise CadError("batch cannot contain batch")
+            r = self.run_tool(s["tool"], s.get("args") or {})
+            if not r.get("ok"):
+                return {"ok": False, "error": "step %d (%s) failed: %s" % (i + 1, s["tool"], r.get("error")),
+                        "done": done, "bodies": self._summary()}
+            done.append("%d. %s" % (i + 1, r.get("message")))
+        return self._ok("ran %d steps: %s" % (len(done), " | ".join(done)))
+
+    @tool("Check a body for 3D printing standing as modelled on the bed: overhangs steeper than 45 degrees "
+          "(need supports) and walls thinner than min_wall.", body="body name", min_wall="thinnest wall wanted, mm")
+    def check_print(self, body: str, min_wall: float = 1.2) -> dict:
+        b = self._body(body)["name"]
+        notes = []
+        try:
+            o = self._call("inspect.overhang.report", body=b, angle=45)
+            tot = o.get("totals") or o.get("total") or {}
+            area = tot.get("area_mm2", tot.get("area"))
+            if area is None and isinstance(o.get("faces"), list):
+                area = sum(f.get("area_mm2", f.get("area", 0)) or 0 for f in o["faces"])
+            notes.append("overhang area beyond 45 deg: %s mm2" % (round(area, 1) if isinstance(area, (int, float)) else "?"))
+        except CadError as e:
+            notes.append("overhang check failed: %s" % e)
+        try:
+            th = self._call("inspect.thickness", min="%g mm" % _num(min_wall))
+            mine = next((x for x in th.get("bodies") or [] if x.get("body") == b), th)
+            thin = mine.get("thinnest") or {}
+            if isinstance(thin, dict) and "thickness" in thin:
+                notes.append("thinnest wall %.2f mm at %s" % (thin["thickness"],
+                                                             [round(v, 1) for v in thin.get("point", [])]))
+            bm = mine.get("below_min")
+            if bm is not None:
+                notes.append("%s points below %g mm" % (bm, _num(min_wall)))
+            self._call("inspect.thickness", clear=True)
+        except CadError as e:
+            notes.append("thickness check failed: %s" % e)
+        return self._ok("%s: %s" % (b, "; ".join(notes)))
+
+    @tool("Write text on a flat face of a body: engrave (cut in), emboss (raised) or inlay (a separate flush "
+          "body in its own colour, for multi-colour printing, e.g. black text on a clear part).",
           body="body name", text="the text", on_face="face to write on",
           u="text position, first face coordinate (top/bottom: X, front/back: X, left/right: Y)",
           v="text position, second face coordinate (top/bottom: Y, sides: Z)",
-          size="capital letter height in mm (3 or more for a 0.4 mm nozzle)", depth="engrave/emboss depth in mm",
-          raised="true: embossed (raised); false: engraved", center="true: u, v is the middle of the text")
+          size="capital letter height in mm (3 or more for a 0.4 mm nozzle)", depth="depth or height in mm",
+          style="engrave, emboss or inlay", color="inlay: colour of the text body (default black)",
+          center="true: u, v is the middle of the text")
     def text(self, body: str, text: str, u: float, v: float, on_face: str = "top", size: float = 5,
-             depth: float = 0.6, raised: bool = False, center: bool = True) -> dict:
+             depth: float = 0.6, style: str = "engrave", color: str = "black", center: bool = True) -> dict:
         b = self._body(body)
         face = (on_face or "top").lower()
-        p = self._face_point(b["name"], face)
-        frames = {  # sketch origin and axes so that u, v read like the face's own coordinates from outside
-            "top": ([0, 0, p[2]], [1, 0, 0], [0, 1, 0], 1), "bottom": ([0, 0, p[2]], [-1, 0, 0], [0, 1, 0], -1),
-            "front": ([0, p[1], 0], [1, 0, 0], [0, 0, 1], 1), "back": ([0, p[1], 0], [-1, 0, 0], [0, 0, 1], -1),
-            "right": ([p[0], 0, 0], [0, 1, 0], [0, 0, 1], 1), "left": ([p[0], 0, 0], [0, -1, 0], [0, 0, 1], -1),
-        }
-        origin, xd, yd, us = frames[face]
+        style = (style or "engrave").lower()
+        if style not in ("engrave", "emboss", "inlay"):
+            raise CadError("style must be engrave, emboss or inlay")
+        plane, us, _, _ = self._frame(b["name"], face)
         sname = self._next_sketch("text")
-        self._call("sketch.create", plane={"origin": origin, "x_dir": xd, "y_dir": yd}, name=sname)
+        self._call("sketch.create", plane=plane, name=sname)
         try:
             self._call("sketch.text", text=str(text), at=[us * _num(u), _num(v)], height=_num(size, "size"),
                        align="center" if _bool(center) else "left",
@@ -705,10 +1041,26 @@ class Cad:
                 pass
             raise
         dep = _num(depth, "depth")
-        # the sketch normal points out of the face: raised goes along it, engraved against it
-        self._call("solid.extrude", sketch=sname, distance=dep, operation="join" if _bool(raised) else "cut",
-                   targets=[b["name"]], **({} if _bool(raised) else {"direction": "negative"}))
-        return self._ok("%s %r on the %s of %r" % ("embossed" if _bool(raised) else "engraved", text, face, b["name"]))
+        if style == "inlay":  # letters as their own body, sunk flush into the face, cut out of the part
+            r = self._call("solid.extrude", sketch=sname, distance=dep, direction="negative", operation="new",
+                           body_name=self._free_name("%s text" % b["name"]))
+            made = (r or {}).get("created_bodies") or []
+            if not made:
+                raise CadError("the text made no body")
+            if len(made) > 1:
+                self._call("solid.combine", target=made[0], tools=made[1:], operation="join", touching="one_body")
+            name = self._rename_created({"created_bodies": [made[0]]}, "%s text" % b["name"])
+            self._call("solid.combine", target=b["name"], tools=[name], operation="cut", keep_tools=True)
+            self.color(name, color or "black")
+            return self._ok("inlaid %r on the %s of %r as body %r (%s)" % (text, face, b["name"], name, color),
+                            body=name)
+        before = self._vol(b["name"])
+        # the sketch normal points out of the face: emboss goes along it, engrave against it
+        self._call("solid.extrude", sketch=sname, distance=dep, operation="join" if style == "emboss" else "cut",
+                   targets=[b["name"]], **({} if style == "emboss" else {"direction": "negative"}))
+        self._check_changed(b["name"], before, "cut" if style != "emboss" else "join")
+        return self._ok("%s %r on the %s of %r" % ("embossed" if style == "emboss" else "engraved", text, face,
+                                                   b["name"]))
 
     @tool("Give a body a colour (for multi-colour printing and the Bambu export).",
           body="body name", color="#rrggbb or: white, black, red, green, blue, yellow, orange, grey, clear")
@@ -775,7 +1127,7 @@ class Cad:
         corners = [(x + sx * (iw / 2 - post / 2), y + sy * (idp / 2 - post / 2)) for sx in (-1, 1) for sy in (-1, 1)]
         if _bool(screws):
             for px, py in corners:
-                self.cylinder("post", post, ih, px, py, w - 0.01, operation="join", target=case)
+                self.cylinder("post", post, ih + 0.01, px, py, w - 0.01, operation="join", target=case)
                 self._call("solid.hole", position=[px, py, ih + w + 1], direction=[0, 0, -1], diameter=2.5,
                            depth=min(ih - 1, 10), targets=[case])
         if _bool(lid):

@@ -29,7 +29,17 @@ Features: `hole` (diameter or screw clearance, countersink/counterbore, from any
 `chamfer`, `shell`, `combine`, `move` (with copy and rotate), `mirror`, `pattern_grid`,
 `pattern_circle`, `text` (engrave/emboss on any face)
 
-Parts: `enclosure`
+Faces of a part (u, v on the face, depth found automatically through the wall): `cutout`,
+`port` (usb_c, micro_usb, usb_a, rj45, dc_jack, sd_card, button, led, cable, m12 …), `vents`
+
+Parts: `enclosure`, `board_mount` (standoffs for Raspberry Pi 4/5, Pi Zero, custom hole patterns;
+corner clips for ESP32 DevKit, S3 DevKitC, C6 SuperMini and other boards without holes)
+
+Workflow: `place_on` (stack or butt one body against another), `batch` (many steps in one call:
+fewer turns for slow local models), `check_print` (overhangs > 45°, thinnest wall), `screenshot`,
+`text` style `inlay` (separate flush body in its own colour for multi-colour printing)
+
+Safety net: a join or cut that misses its target is undone and reported with the target's extent.
 
 ## Use it
 
